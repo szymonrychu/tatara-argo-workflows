@@ -16,6 +16,12 @@ argoUiBaseUrl: ""
 # Set from the deploying helmfile overlay (e.g. rook-ceph-rwx).
 workspaceStorageClass: ""
 
+# clusterScopedDeploy grants the deploy SA a ClusterRole for the cluster-scoped
+# objects tatara charts create (operator CRDs + ClusterRole/ClusterRoleBinding).
+# Required when the operator is deployed through this pipeline. Set false on a
+# cluster that deploys only namespaced components.
+clusterScopedDeploy: true
+
 images:
   git: alpine/git:v2.45.2
   golangciLint: golangci/golangci-lint:v2.11.4
