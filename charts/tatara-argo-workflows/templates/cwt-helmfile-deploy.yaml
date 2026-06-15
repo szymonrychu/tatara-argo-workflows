@@ -20,7 +20,7 @@ spec:
         name: workspace
       spec:
         accessModes: [ReadWriteMany]
-        storageClassName: rook-ceph-rwx
+        storageClassName: {{ .Values.workspaceStorageClass | quote }}
         resources:
           requests:
             storage: 2Gi
@@ -40,14 +40,16 @@ spec:
               name: tatara-github-status
               template: report
               clusterScope: true
+            continueOn:
+              failed: true
             arguments:
               parameters:
                 - { name: repo,        value: "{{`{{inputs.parameters.repo}}`}}" }
                 - { name: sha,         value: "{{`{{inputs.parameters.sha}}`}}" }
                 - { name: state,       value: "pending" }
                 - { name: context,     value: "tatara/deploy" }
-                - { name: description, value: "running helmfile sync" }
-                - { name: targetUrl,   value: "https://workflows.szymonrichert.pl/workflows/{{`{{workflow.namespace}}`}}/{{`{{workflow.name}}`}}" }
+                - { name: description, value: "running helmfile apply" }
+                - { name: targetUrl,   value: "{{ .Values.argoUiBaseUrl }}/workflows/{{`{{workflow.namespace}}`}}/{{`{{workflow.name}}`}}" }
         - - name: clone
             template: clone
             arguments:
@@ -66,23 +68,35 @@ spec:
         parameters:
           - name: repo
           - name: sha
+      retryStrategy:
+        limit: "3"
+        retryPolicy: OnError
+        backoff:
+          duration: 10s
+          factor: "2"
       container:
         image: {{ .Values.images.git | quote }}
         workingDir: /workspace
         command: [sh, -c]
+        resources:
+          {{- toYaml .Values.resources.clone | nindent 10 }}
         env:
           - name: GITHUB_TOKEN
             valueFrom:
               secretKeyRef:
                 name: github-status-token
                 key: GITHUB_TOKEN
+          - name: REPO
+            value: "{{`{{inputs.parameters.repo}}`}}"
+          - name: SHA
+            value: "{{`{{inputs.parameters.sha}}`}}"
         args:
           - |
-            set -eux
-            git clone --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/{{`{{inputs.parameters.repo}}`}}" src
+            set -eu
+            { set +x; git clone --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO}" src; } 2>/dev/null
             cd src
-            git fetch --depth=1 origin "{{`{{inputs.parameters.sha}}`}}" || true
-            git checkout "{{`{{inputs.parameters.sha}}`}}"
+            git fetch --depth=1 origin "${SHA}"
+            git checkout "${SHA}"
         volumeMounts:
           - { name: workspace, mountPath: /workspace }
 
@@ -91,10 +105,18 @@ spec:
         parameters:
           - name: ref
           - name: helmfileDir
+      retryStrategy:
+        limit: "2"
+        retryPolicy: OnError
+        backoff:
+          duration: 30s
+          factor: "2"
       container:
         image: {{ .Values.images.helmfile | quote }}
         workingDir: /workspace/src
         command: [sh, -c]
+        resources:
+          {{- toYaml .Values.resources.helmfile | nindent 10 }}
         env:
           - name: HARBOR_USERNAME
             valueFrom:
@@ -111,17 +133,21 @@ spec:
               secretKeyRef:
                 name: gpg-key
                 key: GPG_PRIVATE_RSA_B64
+          - name: REF
+            value: "{{`{{inputs.parameters.ref}}`}}"
+          - name: HELMFILE_DIR
+            value: "{{`{{inputs.parameters.helmfileDir}}`}}"
         args:
           - |
-            set -eux
+            set -eu
+            case "$REF" in refs/tags/*) ;; *) echo "not a tag ref: $REF" >&2; exit 1;; esac
             apk add --no-cache gnupg
-            echo "$GPG_PRIVATE_RSA_B64" | base64 -d | gpg --batch --import
-            echo "${HARBOR_PASSWORD}" | helm registry login -u "${HARBOR_USERNAME}" --password-stdin {{ .Values.harbor.registry }}
-            REF="{{`{{inputs.parameters.ref}}`}}"
+            { set +x; echo "$GPG_PRIVATE_RSA_B64" | base64 -d | gpg --batch --import; } 2>/dev/null
+            { set +x; echo "${HARBOR_PASSWORD}" | helm registry login -u "${HARBOR_USERNAME}" --password-stdin {{ .Values.harbor.registry }}; } 2>/dev/null
             TAG_V="${REF#refs/tags/}"
             TAG_PLAIN="${TAG_V#v}"
-            cd /workspace/src/"{{`{{inputs.parameters.helmfileDir}}`}}"
-            helmfile -e default sync --args "--set image.tag=${TAG_PLAIN}"
+            cd /workspace/src/"${HELMFILE_DIR}"
+            helmfile -e default apply --args "--set image.tag=${TAG_PLAIN}"
         volumeMounts:
           - { name: workspace, mountPath: /workspace }
 
@@ -132,6 +158,8 @@ spec:
               name: tatara-github-status
               template: report
               clusterScope: true
+            continueOn:
+              failed: true
             arguments:
               parameters:
                 - { name: repo,        value: "{{`{{workflow.parameters.repo}}`}}" }
@@ -139,4 +167,4 @@ spec:
                 - { name: state,       value: "{{`{{workflow.status}}`}}" }
                 - { name: context,     value: "tatara/deploy" }
                 - { name: description, value: "{{`{{workflow.status}}`}}" }
-                - { name: targetUrl,   value: "https://workflows.szymonrichert.pl/workflows/{{`{{workflow.namespace}}`}}/{{`{{workflow.name}}`}}" }
+                - { name: targetUrl,   value: "{{ .Values.argoUiBaseUrl }}/workflows/{{`{{workflow.namespace}}`}}/{{`{{workflow.name}}`}}" }

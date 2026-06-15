@@ -20,7 +20,7 @@ spec:
         name: workspace
       spec:
         accessModes: [ReadWriteMany]
-        storageClassName: rook-ceph-rwx
+        storageClassName: {{ .Values.workspaceStorageClass | quote }}
         resources:
           requests:
             storage: 2Gi
@@ -40,6 +40,8 @@ spec:
               name: tatara-github-status
               template: report
               clusterScope: true
+            continueOn:
+              failed: true
             arguments:
               parameters:
                 - { name: repo,        value: "{{`{{inputs.parameters.repo}}`}}" }
@@ -47,7 +49,7 @@ spec:
                 - { name: state,       value: "pending" }
                 - { name: context,     value: "tatara/ci" }
                 - { name: description, value: "lint + test running" }
-                - { name: targetUrl,   value: "https://workflows.szymonrichert.pl/workflows/{{`{{workflow.namespace}}`}}/{{`{{workflow.name}}`}}" }
+                - { name: targetUrl,   value: "{{ .Values.argoUiBaseUrl }}/workflows/{{`{{workflow.namespace}}`}}/{{`{{workflow.name}}`}}" }
         - - name: clone
             template: clone
             arguments:
@@ -64,31 +66,51 @@ spec:
         parameters:
           - name: repo
           - name: sha
+      retryStrategy:
+        limit: "3"
+        retryPolicy: OnError
+        backoff:
+          duration: 10s
+          factor: "2"
       container:
         image: {{ .Values.images.git | quote }}
         workingDir: /workspace
         command: [sh, -c]
+        resources:
+          {{- toYaml .Values.resources.clone | nindent 10 }}
         env:
           - name: GITHUB_TOKEN
             valueFrom:
               secretKeyRef:
                 name: github-status-token
                 key: GITHUB_TOKEN
+          - name: REPO
+            value: "{{`{{inputs.parameters.repo}}`}}"
+          - name: SHA
+            value: "{{`{{inputs.parameters.sha}}`}}"
         args:
           - |
-            set -eux
-            git clone --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/{{`{{inputs.parameters.repo}}`}}" src
+            set -eu
+            { set +x; git clone --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO}" src; } 2>/dev/null
             cd src
-            git fetch --depth=1 origin "{{`{{inputs.parameters.sha}}`}}" || true
-            git checkout "{{`{{inputs.parameters.sha}}`}}"
+            git fetch --depth=1 origin "${SHA}"
+            git checkout "${SHA}"
         volumeMounts:
           - { name: workspace, mountPath: /workspace }
 
     - name: lint
+      retryStrategy:
+        limit: "2"
+        retryPolicy: OnError
+        backoff:
+          duration: 10s
+          factor: "2"
       container:
         image: {{ .Values.images.golangciLint | quote }}
         workingDir: /workspace/src
         command: [sh, -c]
+        resources:
+          {{- toYaml .Values.resources.lint | nindent 10 }}
         args:
           - golangci-lint run ./...
         volumeMounts:
@@ -99,6 +121,8 @@ spec:
         image: {{ .Values.images.go | quote }}
         workingDir: /workspace/src
         command: [sh, -c]
+        resources:
+          {{- toYaml .Values.resources.test | nindent 10 }}
         args:
           - |
             set -eux
@@ -113,6 +137,8 @@ spec:
               name: tatara-github-status
               template: report
               clusterScope: true
+            continueOn:
+              failed: true
             arguments:
               parameters:
                 - { name: repo,        value: "{{`{{workflow.parameters.repo}}`}}" }
@@ -120,4 +146,4 @@ spec:
                 - { name: state,       value: "{{`{{workflow.status}}`}}" }
                 - { name: context,     value: "tatara/ci" }
                 - { name: description, value: "{{`{{workflow.status}}`}}" }
-                - { name: targetUrl,   value: "https://workflows.szymonrichert.pl/workflows/{{`{{workflow.namespace}}`}}/{{`{{workflow.name}}`}}" }
+                - { name: targetUrl,   value: "{{ .Values.argoUiBaseUrl }}/workflows/{{`{{workflow.namespace}}`}}/{{`{{workflow.name}}`}}" }

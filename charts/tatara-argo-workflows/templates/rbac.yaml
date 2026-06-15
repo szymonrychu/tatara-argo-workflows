@@ -1,25 +1,114 @@
 {{/*
-RoleBinding granting ns-scoped admin to the argo-workflow SA in this
-namespace. The argo-workflows chart auto-creates the SA + a narrow Role
-(workflowtaskresults only). helmfile-deploy + helm-publish CWTs need to
-create k8s resources (Deployments, Secrets, ConfigMaps, ...) during
-`helmfile sync`, so the SA also needs admin within this namespace.
-
-Scoped to ns (RoleBinding, not ClusterRoleBinding). Other workflow
-namespaces are unaffected.
+Role + RoleBinding granting ns-scoped permissions to the argo-workflow SA.
+cluster-admin was replaced to remove impersonate and cluster-wide wildcard
+access from CI build pods. The verbs/resources below are the union of what
+`helmfile apply` of every tatara component chart actually creates in this
+namespace (workloads, config, networking, monitoring, RBAC, and the
+operator's own manager-Role api groups so that creating it is not a
+privilege escalation).
 */}}
+{{- /* Fail-fast on missing cluster-specific values before rendering anything. */ -}}
+{{- $_ := include "tatara-argo-workflows.validateClusterValues" . -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: tatara-argo-workflow
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "tatara-argo-workflows.labels" . | nindent 4 }}
+rules:
+  # Core workload resources needed by helmfile apply.
+  - apiGroups: [""]
+    resources: [configmaps, secrets, services, serviceaccounts, persistentvolumeclaims, pods, events]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, daemonsets, replicasets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses, networkpolicies]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, list, watch, create, update, patch, delete]
+  # ServiceMonitors: deployed by tatara-memory, tatara-chat, wrapper, operator.
+  - apiGroups: [monitoring.coreos.com]
+    resources: [servicemonitors]
+    verbs: [get, list, watch, create, update, patch, delete]
+  # Argo Workflows task result reporting (required by argo-workflows controller).
+  - apiGroups: [argoproj.io]
+    resources: [workflowtaskresults]
+    verbs: [create, patch]
+  # RBAC required when helmfile manages Role/RoleBinding for deployed services.
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, rolebindings]
+    verbs: [get, list, watch, create, update, patch, delete, bind, escalate]
+  # Operator manager-Role api groups: the SA must already hold these so that
+  # creating the operator's namespaced Role is not a privilege escalation.
+  - apiGroups: [tatara.dev]
+    resources: [projects, repositories, tasks, subtasks, projects/status, repositories/status, tasks/status, subtasks/status]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [postgresql.cnpg.io]
+    resources: [clusters, clusters/status]
+    verbs: [get, list, watch, create, update, patch, delete]
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: tatara-argo-workflow-admin
+  name: tatara-argo-workflow
   namespace: {{ .Values.namespace }}
   labels:
     {{- include "tatara-argo-workflows.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: cluster-admin
+  kind: Role
+  name: tatara-argo-workflow
 subjects:
   - kind: ServiceAccount
     name: argo-workflow
     namespace: {{ .Values.namespace }}
+{{- if .Values.clusterScopedDeploy }}
+---
+{{/*
+Cluster-scoped grants for the cluster-scoped objects tatara charts deploy:
+CRDs (operator) and ClusterRole/ClusterRoleBinding (operator crd-reader).
+bind+escalate on rbac are required by the API server to create a ClusterRole
+that grants permissions, and to bind it. Still far narrower than cluster-admin
+(no impersonate, no wildcard resources, no cluster-wide secrets/workloads).
+Disable via clusterScopedDeploy=false on clusters that do not deploy the
+operator through this pipeline.
+*/}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: tatara-argo-workflow
+  labels:
+    {{- include "tatara-argo-workflows.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [apiextensions.k8s.io]
+    resources: [customresourcedefinitions]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles, clusterrolebindings]
+    verbs: [get, list, watch, create, update, patch, delete, bind, escalate]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: tatara-argo-workflow
+  labels:
+    {{- include "tatara-argo-workflows.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: tatara-argo-workflow
+subjects:
+  - kind: ServiceAccount
+    name: argo-workflow
+    namespace: {{ .Values.namespace }}
+{{- end }}

@@ -19,7 +19,7 @@ spec:
         name: workspace
       spec:
         accessModes: [ReadWriteMany]
-        storageClassName: rook-ceph-rwx
+        storageClassName: {{ .Values.workspaceStorageClass | quote }}
         resources:
           requests:
             storage: 4Gi
@@ -38,6 +38,8 @@ spec:
               name: tatara-github-status
               template: report
               clusterScope: true
+            continueOn:
+              failed: true
             arguments:
               parameters:
                 - { name: repo,        value: "{{`{{inputs.parameters.repo}}`}}" }
@@ -45,7 +47,7 @@ spec:
                 - { name: state,       value: "pending" }
                 - { name: context,     value: "tatara/release" }
                 - { name: description, value: "running goreleaser" }
-                - { name: targetUrl,   value: "https://workflows.szymonrichert.pl/workflows/{{`{{workflow.namespace}}`}}/{{`{{workflow.name}}`}}" }
+                - { name: targetUrl,   value: "{{ .Values.argoUiBaseUrl }}/workflows/{{`{{workflow.namespace}}`}}/{{`{{workflow.name}}`}}" }
         - - name: clone
             template: clone-full
             arguments:
@@ -63,23 +65,35 @@ spec:
         parameters:
           - name: repo
           - name: sha
+      retryStrategy:
+        limit: "3"
+        retryPolicy: OnError
+        backoff:
+          duration: 10s
+          factor: "2"
       container:
         image: {{ .Values.images.git | quote }}
         workingDir: /workspace
         command: [sh, -c]
+        resources:
+          {{- toYaml .Values.resources.clone | nindent 10 }}
         env:
           - name: GITHUB_TOKEN
             valueFrom:
               secretKeyRef:
                 name: github-status-token
                 key: GITHUB_TOKEN
+          - name: REPO
+            value: "{{`{{inputs.parameters.repo}}`}}"
+          - name: SHA
+            value: "{{`{{inputs.parameters.sha}}`}}"
         args:
           - |
-            set -eux
-            git clone "https://x-access-token:${GITHUB_TOKEN}@github.com/{{`{{inputs.parameters.repo}}`}}" src
+            set -eu
+            { set +x; git clone "https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO}" src; } 2>/dev/null
             cd src
             git fetch --tags
-            git checkout "{{`{{inputs.parameters.sha}}`}}"
+            git checkout "${SHA}"
         volumeMounts:
           - { name: workspace, mountPath: /workspace }
 
@@ -87,10 +101,18 @@ spec:
       inputs:
         parameters:
           - name: ref
+      retryStrategy:
+        limit: "2"
+        retryPolicy: OnError
+        backoff:
+          duration: 30s
+          factor: "2"
       container:
         image: {{ .Values.images.goreleaser | quote }}
         workingDir: /workspace/src
         command: [sh, -c]
+        resources:
+          {{- toYaml .Values.resources.release | nindent 10 }}
         env:
           - name: GOTOOLCHAIN
             value: auto
@@ -109,15 +131,17 @@ spec:
               secretKeyRef:
                 name: harbor-robot
                 key: password
+          - name: REF
+            value: "{{`{{inputs.parameters.ref}}`}}"
         args:
           - |
-            set -eux
+            set -eu
+            case "$REF" in refs/tags/*) ;; *) echo "not a tag ref: $REF" >&2; exit 1;; esac
             mkdir -p ~/.docker
-            B64=$(printf '%s:%s' "$HARBOR_USERNAME" "$HARBOR_PASSWORD" | base64 -w0)
+            { set +x; B64=$(printf '%s:%s' "$HARBOR_USERNAME" "$HARBOR_PASSWORD" | base64 -w0); } 2>/dev/null
             cat > ~/.docker/config.json <<JSON
             {"auths":{"{{ .Values.harbor.registry }}":{"auth":"${B64}"}}}
             JSON
-            REF="{{`{{inputs.parameters.ref}}`}}"
             export GORELEASER_CURRENT_TAG="${REF#refs/tags/}"
             goreleaser release --clean
         volumeMounts:
@@ -130,6 +154,8 @@ spec:
               name: tatara-github-status
               template: report
               clusterScope: true
+            continueOn:
+              failed: true
             arguments:
               parameters:
                 - { name: repo,        value: "{{`{{workflow.parameters.repo}}`}}" }
@@ -137,4 +163,4 @@ spec:
                 - { name: state,       value: "{{`{{workflow.status}}`}}" }
                 - { name: context,     value: "tatara/release" }
                 - { name: description, value: "{{`{{workflow.status}}`}}" }
-                - { name: targetUrl,   value: "https://workflows.szymonrichert.pl/workflows/{{`{{workflow.namespace}}`}}/{{`{{workflow.name}}`}}" }
+                - { name: targetUrl,   value: "{{ .Values.argoUiBaseUrl }}/workflows/{{`{{workflow.namespace}}`}}/{{`{{workflow.name}}`}}" }
