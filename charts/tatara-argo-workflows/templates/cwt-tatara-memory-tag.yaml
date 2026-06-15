@@ -19,7 +19,7 @@ spec:
         name: workspace
       spec:
         accessModes: [ReadWriteMany]
-        storageClassName: rook-ceph-rwx
+        storageClassName: {{ .Values.workspaceStorageClass | quote }}
         resources:
           requests:
             storage: 4Gi
@@ -49,6 +49,8 @@ spec:
               name: tatara-github-status
               template: report
               clusterScope: true
+            continueOn:
+              failed: true
             arguments:
               parameters:
                 - { name: repo,        value: "{{`{{workflow.parameters.repo}}`}}" }
@@ -56,34 +58,54 @@ spec:
                 - { name: state,       value: "pending" }
                 - { name: context,     value: "tatara/tag-pipeline" }
                 - { name: description, value: "container build + chart publish + deploy" }
-                - { name: targetUrl,   value: "https://workflows.szymonrichert.pl/workflows/{{`{{workflow.namespace}}`}}/{{`{{workflow.name}}`}}" }
+                - { name: targetUrl,   value: "{{ .Values.argoUiBaseUrl }}/workflows/{{`{{workflow.namespace}}`}}/{{`{{workflow.name}}`}}" }
 
     - name: clone
+      retryStrategy:
+        limit: "3"
+        retryPolicy: OnError
+        backoff:
+          duration: 10s
+          factor: "2"
       container:
         image: {{ .Values.images.git | quote }}
         workingDir: /workspace
         command: [sh, -c]
+        resources:
+          {{- toYaml .Values.resources.clone | nindent 10 }}
         env:
           - name: GITHUB_TOKEN
             valueFrom:
               secretKeyRef:
                 name: github-status-token
                 key: GITHUB_TOKEN
+          - name: REPO
+            value: "{{`{{workflow.parameters.repo}}`}}"
+          - name: SHA
+            value: "{{`{{workflow.parameters.sha}}`}}"
         args:
           - |
-            set -eux
-            git clone --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/{{`{{workflow.parameters.repo}}`}}" src
+            set -eu
+            { set +x; git clone --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO}" src; } 2>/dev/null
             cd src
-            git fetch --depth=1 origin "{{`{{workflow.parameters.sha}}`}}" || true
-            git checkout "{{`{{workflow.parameters.sha}}`}}"
+            git fetch --depth=1 origin "${SHA}"
+            git checkout "${SHA}"
         volumeMounts:
           - { name: workspace, mountPath: /workspace }
 
     - name: container-build
+      retryStrategy:
+        limit: "2"
+        retryPolicy: OnError
+        backoff:
+          duration: 30s
+          factor: "2"
       container:
         image: {{ .Values.images.kaniko | quote }}
         workingDir: /workspace/src
         command: [/busybox/sh, -c]
+        resources:
+          {{- toYaml .Values.resources.build | nindent 10 }}
         env:
           - name: HARBOR_USERNAME
             valueFrom:
@@ -95,15 +117,17 @@ spec:
               secretKeyRef:
                 name: harbor-robot
                 key: password
+          - name: REF
+            value: "{{`{{workflow.parameters.ref}}`}}"
         args:
           - |
             set -eu
+            case "$REF" in refs/tags/*) ;; *) echo "not a tag ref: $REF" >&2; exit 1;; esac
             mkdir -p /kaniko/.docker
             { set +x; B64=$(printf '%s:%s' "$HARBOR_USERNAME" "$HARBOR_PASSWORD" | base64 -w0); } 2>/dev/null
             cat > /kaniko/.docker/config.json <<JSON
             {"auths":{"{{ .Values.harbor.registry }}":{"auth":"${B64}"}}}
             JSON
-            REF="{{`{{workflow.parameters.ref}}`}}"
             TAG_V="${REF#refs/tags/}"
             TAG_PLAIN="${TAG_V#v}"
             IMG="{{ .Values.harbor.registry }}/containers/tatara-memory"
@@ -112,16 +136,25 @@ spec:
               --dockerfile=/workspace/src/Dockerfile \
               --destination="${IMG}:${TAG_V}" \
               --destination="${IMG}:${TAG_PLAIN}" \
-              --cache=false \
+              --cache=true \
+              --cache-repo="{{ .Values.harbor.registry }}/cache" \
               --snapshot-mode=redo
         volumeMounts:
           - { name: workspace, mountPath: /workspace }
 
     - name: helm-publish
+      retryStrategy:
+        limit: "2"
+        retryPolicy: OnError
+        backoff:
+          duration: 30s
+          factor: "2"
       container:
         image: {{ .Values.images.helm | quote }}
         workingDir: /workspace/src
         command: [sh, -c]
+        resources:
+          {{- toYaml .Values.resources.helm | nindent 10 }}
         env:
           - name: HARBOR_USERNAME
             valueFrom:
@@ -133,11 +166,13 @@ spec:
               secretKeyRef:
                 name: harbor-robot
                 key: password
+          - name: REF
+            value: "{{`{{workflow.parameters.ref}}`}}"
         args:
           - |
             set -eu
+            case "$REF" in refs/tags/*) ;; *) echo "not a tag ref: $REF" >&2; exit 1;; esac
             apk add --no-cache sed >/dev/null
-            REF="{{`{{workflow.parameters.ref}}`}}"
             TAG_V="${REF#refs/tags/}"
             VER="${TAG_V#v}"
             CHART_DIR="charts/tatara-memory"
@@ -147,16 +182,24 @@ spec:
             sed -i "s/^appVersion:.*/appVersion: \"${VER}\"/"  /workspace/chart-work/Chart.yaml
             helm dependency update /workspace/chart-work
             helm package /workspace/chart-work -d /workspace
-            printf '%s' "${HARBOR_PASSWORD}" | helm registry login -u "${HARBOR_USERNAME}" --password-stdin {{ .Values.harbor.registry }} 2>&1 | grep -v -i 'password'
+            { set +x; printf '%s' "${HARBOR_PASSWORD}" | helm registry login -u "${HARBOR_USERNAME}" --password-stdin {{ .Values.harbor.registry }}; } 2>/dev/null
             helm push "/workspace/tatara-memory-${VER}.tgz" "oci://{{ .Values.harbor.registry }}/charts"
         volumeMounts:
           - { name: workspace, mountPath: /workspace }
 
     - name: helmfile-deploy
+      retryStrategy:
+        limit: "2"
+        retryPolicy: OnError
+        backoff:
+          duration: 30s
+          factor: "2"
       container:
         image: {{ .Values.images.helmfile | quote }}
         workingDir: /workspace/src
         command: [sh, -c]
+        resources:
+          {{- toYaml .Values.resources.helmfile | nindent 10 }}
         env:
           - name: HARBOR_USERNAME
             valueFrom:
@@ -173,16 +216,18 @@ spec:
               secretKeyRef:
                 name: gpg-key
                 key: GPG_PRIVATE_RSA_B64
+          - name: REF
+            value: "{{`{{workflow.parameters.ref}}`}}"
         args:
           - |
             set -eu
+            case "$REF" in refs/tags/*) ;; *) echo "not a tag ref: $REF" >&2; exit 1;; esac
             apk add --no-cache gnupg
             { set +x; echo "$GPG_PRIVATE_RSA_B64" | base64 -d | gpg --batch --import; } 2>/dev/null
-            printf '%s' "${HARBOR_PASSWORD}" | helm registry login -u "${HARBOR_USERNAME}" --password-stdin {{ .Values.harbor.registry }} 2>&1 | grep -v -i 'password'
-            REF="{{`{{workflow.parameters.ref}}`}}"
+            { set +x; printf '%s' "${HARBOR_PASSWORD}" | helm registry login -u "${HARBOR_USERNAME}" --password-stdin {{ .Values.harbor.registry }}; } 2>/dev/null
             TAG_V="${REF#refs/tags/}"
             TAG_PLAIN="${TAG_V#v}"
-            helmfile -e default sync --args "--set image.tag=${TAG_PLAIN}"
+            helmfile -e default apply --args "--set image.tag=${TAG_PLAIN}"
         volumeMounts:
           - { name: workspace, mountPath: /workspace }
 
@@ -193,6 +238,8 @@ spec:
               name: tatara-github-status
               template: report
               clusterScope: true
+            continueOn:
+              failed: true
             arguments:
               parameters:
                 - { name: repo,        value: "{{`{{workflow.parameters.repo}}`}}" }
@@ -200,4 +247,4 @@ spec:
                 - { name: state,       value: "{{`{{workflow.status}}`}}" }
                 - { name: context,     value: "tatara/tag-pipeline" }
                 - { name: description, value: "{{`{{workflow.status}}`}}" }
-                - { name: targetUrl,   value: "https://workflows.szymonrichert.pl/workflows/{{`{{workflow.namespace}}`}}/{{`{{workflow.name}}`}}" }
+                - { name: targetUrl,   value: "{{ .Values.argoUiBaseUrl }}/workflows/{{`{{workflow.namespace}}`}}/{{`{{workflow.name}}`}}" }

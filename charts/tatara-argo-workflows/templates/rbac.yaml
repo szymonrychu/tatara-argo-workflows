@@ -1,24 +1,53 @@
 {{/*
-RoleBinding granting ns-scoped admin to the argo-workflow SA in this
-namespace. The argo-workflows chart auto-creates the SA + a narrow Role
-(workflowtaskresults only). helmfile-deploy + helm-publish CWTs need to
-create k8s resources (Deployments, Secrets, ConfigMaps, ...) during
-`helmfile sync`, so the SA also needs admin within this namespace.
-
-Scoped to ns (RoleBinding, not ClusterRoleBinding). Other workflow
-namespaces are unaffected.
+Role + RoleBinding granting ns-scoped permissions to the argo-workflow SA.
+Scoped to the resources helmfile sync actually needs: workloads, config, and
+networking. cluster-admin was replaced to remove escalate/bind/impersonate
+and wildcard Secrets access from CI build pods.
 */}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: tatara-argo-workflow
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "tatara-argo-workflows.labels" . | nindent 4 }}
+rules:
+  # Core workload resources needed by helmfile sync.
+  - apiGroups: [""]
+    resources: [configmaps, secrets, services, serviceaccounts, persistentvolumeclaims]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, daemonsets, replicasets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses, networkpolicies]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  # Argo Workflows task result reporting (required by argo-workflows controller).
+  - apiGroups: [argoproj.io]
+    resources: [workflowtaskresults]
+    verbs: [create, patch]
+  # RBAC required when helmfile manages Role/RoleBinding for deployed services.
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, rolebindings]
+    verbs: [get, list, watch, create, update, patch, delete]
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: tatara-argo-workflow-admin
+  name: tatara-argo-workflow
   namespace: {{ .Values.namespace }}
   labels:
     {{- include "tatara-argo-workflows.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: cluster-admin
+  kind: Role
+  name: tatara-argo-workflow
 subjects:
   - kind: ServiceAccount
     name: argo-workflow

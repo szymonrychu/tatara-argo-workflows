@@ -20,7 +20,7 @@ spec:
         name: workspace
       spec:
         accessModes: [ReadWriteMany]
-        storageClassName: rook-ceph-rwx
+        storageClassName: {{ .Values.workspaceStorageClass | quote }}
         resources:
           requests:
             storage: 4Gi
@@ -40,6 +40,8 @@ spec:
               name: tatara-github-status
               template: report
               clusterScope: true
+            continueOn:
+              failed: true
             arguments:
               parameters:
                 - { name: repo,        value: "{{`{{inputs.parameters.repo}}`}}" }
@@ -47,7 +49,7 @@ spec:
                 - { name: state,       value: "pending" }
                 - { name: context,     value: "tatara/container" }
                 - { name: description, value: "building amd64 image" }
-                - { name: targetUrl,   value: "https://workflows.szymonrichert.pl/workflows/{{`{{workflow.namespace}}`}}/{{`{{workflow.name}}`}}" }
+                - { name: targetUrl,   value: "{{ .Values.argoUiBaseUrl }}/workflows/{{`{{workflow.namespace}}`}}/{{`{{workflow.name}}`}}" }
         - - name: clone
             template: clone
             arguments:
@@ -67,23 +69,35 @@ spec:
         parameters:
           - name: repo
           - name: sha
+      retryStrategy:
+        limit: "3"
+        retryPolicy: OnError
+        backoff:
+          duration: 10s
+          factor: "2"
       container:
         image: {{ .Values.images.git | quote }}
         workingDir: /workspace
         command: [sh, -c]
+        resources:
+          {{- toYaml .Values.resources.clone | nindent 10 }}
         env:
           - name: GITHUB_TOKEN
             valueFrom:
               secretKeyRef:
                 name: github-status-token
                 key: GITHUB_TOKEN
+          - name: REPO
+            value: "{{`{{inputs.parameters.repo}}`}}"
+          - name: SHA
+            value: "{{`{{inputs.parameters.sha}}`}}"
         args:
           - |
-            set -eux
-            git clone --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/{{`{{inputs.parameters.repo}}`}}" src
+            set -eu
+            { set +x; git clone --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO}" src; } 2>/dev/null
             cd src
-            git fetch --depth=1 origin "{{`{{inputs.parameters.sha}}`}}" || true
-            git checkout "{{`{{inputs.parameters.sha}}`}}"
+            git fetch --depth=1 origin "${SHA}"
+            git checkout "${SHA}"
         volumeMounts:
           - { name: workspace, mountPath: /workspace }
 
@@ -93,10 +107,18 @@ spec:
           - name: repo
           - name: ref
           - name: imageName
+      retryStrategy:
+        limit: "2"
+        retryPolicy: OnError
+        backoff:
+          duration: 30s
+          factor: "2"
       container:
         image: {{ .Values.images.kaniko | quote }}
         workingDir: /workspace/src
         command: [/busybox/sh, -c]
+        resources:
+          {{- toYaml .Values.resources.build | nindent 10 }}
         env:
           - name: HARBOR_USERNAME
             valueFrom:
@@ -108,24 +130,29 @@ spec:
               secretKeyRef:
                 name: harbor-robot
                 key: password
+          - name: REF
+            value: "{{`{{inputs.parameters.ref}}`}}"
+          - name: IMAGE_NAME
+            value: "{{`{{inputs.parameters.imageName}}`}}"
         args:
           - |
             set -eu
+            case "$REF" in refs/tags/*) ;; *) echo "not a tag ref: $REF" >&2; exit 1;; esac
             mkdir -p /kaniko/.docker
             { set +x; B64=$(printf '%s:%s' "$HARBOR_USERNAME" "$HARBOR_PASSWORD" | base64 -w0); } 2>/dev/null
             cat > /kaniko/.docker/config.json <<JSON
             {"auths":{"{{ .Values.harbor.registry }}":{"auth":"${B64}"}}}
             JSON
-            REF="{{`{{inputs.parameters.ref}}`}}"
             TAG_V="${REF#refs/tags/}"
             TAG_PLAIN="${TAG_V#v}"
-            IMG="{{ .Values.harbor.registry }}/{{`{{inputs.parameters.imageName}}`}}"
+            IMG="{{ .Values.harbor.registry }}/${IMAGE_NAME}"
             /kaniko/executor \
               --context=dir:///workspace/src \
               --dockerfile=/workspace/src/Dockerfile \
               --destination="${IMG}:${TAG_V}" \
               --destination="${IMG}:${TAG_PLAIN}" \
-              --cache=false \
+              --cache=true \
+              --cache-repo="{{ .Values.harbor.registry }}/cache" \
               --snapshot-mode=redo
         volumeMounts:
           - { name: workspace, mountPath: /workspace }
@@ -137,6 +164,8 @@ spec:
               name: tatara-github-status
               template: report
               clusterScope: true
+            continueOn:
+              failed: true
             arguments:
               parameters:
                 - { name: repo,        value: "{{`{{workflow.parameters.repo}}`}}" }
@@ -144,4 +173,4 @@ spec:
                 - { name: state,       value: "{{`{{workflow.status}}`}}" }
                 - { name: context,     value: "tatara/container" }
                 - { name: description, value: "{{`{{workflow.status}}`}}" }
-                - { name: targetUrl,   value: "https://workflows.szymonrichert.pl/workflows/{{`{{workflow.namespace}}`}}/{{`{{workflow.name}}`}}" }
+                - { name: targetUrl,   value: "{{ .Values.argoUiBaseUrl }}/workflows/{{`{{workflow.namespace}}`}}/{{`{{workflow.name}}`}}" }

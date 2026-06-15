@@ -1,18 +1,87 @@
 namespace: tatara
 
 harbor:
-  registry: harbor.szymonrichert.pl
-  robotUsername: "robot$gitlab"
+  registry: ""
+  robotUsername: ""
 
 github:
   apiBase: https://api.github.com
 
+# argoUiBaseUrl is the base URL for the Argo Workflows UI, used to construct
+# targetUrl in GitHub status posts. Set from the deploying helmfile overlay.
+# Example: https://workflows.example.com
+argoUiBaseUrl: ""
+
+# workspaceStorageClass is the storageClassName for workspace PVCs.
+# Set from the deploying helmfile overlay (e.g. rook-ceph-rwx).
+workspaceStorageClass: ""
+
 images:
   git: alpine/git:v2.45.2
   golangciLint: golangci/golangci-lint:v2.11.4
-  go: golang:1.25
+  # Pin to exact patch to avoid stale node cache with a floating minor tag.
+  go: golang:1.25.4
   goreleaser: goreleaser/goreleaser:v2.5.1
   kaniko: gcr.io/kaniko-project/executor:v1.23.2-debug
   helm: alpine/helm:3.16.2
   helmfile: ghcr.io/helmfile/helmfile:v0.169.1
   alpine: alpine:3.20
+
+# resources for build/test/release containers. Override from helmfile overlay.
+resources:
+  clone:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  lint:
+    requests:
+      cpu: 500m
+      memory: 512Mi
+    limits:
+      cpu: 2000m
+      memory: 2Gi
+  test:
+    requests:
+      cpu: 500m
+      memory: 512Mi
+    limits:
+      cpu: 2000m
+      memory: 4Gi
+  build:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: 2000m
+      memory: 8Gi
+  release:
+    requests:
+      cpu: 500m
+      memory: 512Mi
+    limits:
+      cpu: 2000m
+      memory: 4Gi
+  helm:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  helmfile:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+  status:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
