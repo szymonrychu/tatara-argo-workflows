@@ -76,9 +76,18 @@ spec:
               -H "Accept: application/vnd.github+json" \
               -d "$BODY" \
               "${GITHUB_API_BASE}/repos/${REPO}/statuses/${SHA}")
-            if [ "$HTTP_CODE" != "201" ]; then
-              echo "github status POST failed: HTTP $HTTP_CODE" >&2
-              cat /tmp/resp.json >&2
+            if [ "$HTTP_CODE" = "201" ]; then
+              jq -n --arg repo "$REPO" --arg sha "$SHA" --arg state "$STATE" --arg ctx "$CTX" \
+                '{"level":"INFO","msg":"github_status_posted","repo":$repo,"sha":$sha,"state":$state,"context":$ctx}' >&2
+            else
+              case "$HTTP_CODE" in
+                401|403) ERR_KIND="auth_failure" ;;
+                422)     ERR_KIND="bad_sha" ;;
+                *)       ERR_KIND="api_error" ;;
+              esac
+              RESP_MSG=$(jq -r '.message // "unknown"' /tmp/resp.json 2>/dev/null || echo "unknown")
+              jq -n --arg repo "$REPO" --arg sha "$SHA" --arg state "$STATE" --arg ctx "$CTX" \
+                --arg code "$HTTP_CODE" --arg kind "$ERR_KIND" --arg resp "$RESP_MSG" \
+                '{"level":"ERROR","msg":"github_status_failed","repo":$repo,"sha":$sha,"state":$state,"context":$ctx,"http_code":$code,"error_kind":$kind,"response_message":$resp}' >&2
               exit 1
             fi
-            echo "github status posted: $STATE for $CTX"
