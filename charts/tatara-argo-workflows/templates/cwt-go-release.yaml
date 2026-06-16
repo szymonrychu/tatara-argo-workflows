@@ -71,12 +71,20 @@ spec:
         backoff:
           duration: 10s
           factor: "2"
+      activeDeadlineSeconds: {{ .Values.activeDeadlineSeconds.clone }}
       container:
         image: {{ .Values.images.git | quote }}
         workingDir: /workspace
         command: [sh, -c]
         resources:
           {{- toYaml .Values.resources.clone | nindent 10 }}
+        securityContext:
+          runAsNonRoot: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+          seccompProfile:
+            type: RuntimeDefault
         env:
           - name: GITHUB_TOKEN
             valueFrom:
@@ -90,6 +98,7 @@ spec:
         args:
           - |
             set -eu
+            rm -rf src
             { set +x; git clone "https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO}" src; } 2>/dev/null
             cd src
             git fetch --tags
@@ -107,6 +116,7 @@ spec:
         backoff:
           duration: 30s
           factor: "2"
+      activeDeadlineSeconds: {{ .Values.activeDeadlineSeconds.release }}
       container:
         image: {{ .Values.images.goreleaser | quote }}
         workingDir: /workspace/src
@@ -143,7 +153,12 @@ spec:
             {"auths":{"{{ .Values.harbor.registry }}":{"auth":"${B64}"}}}
             JSON
             export GORELEASER_CURRENT_TAG="${REF#refs/tags/}"
-            goreleaser release --clean
+            RELEASE_OUT=$(goreleaser release --clean 2>&1) || {
+              case "$RELEASE_OUT" in
+                *"already_exists"*|*"release already exists"*|*"Release already exists"*) echo "release ${GORELEASER_CURRENT_TAG} already published, skipping" ;;
+                *) echo "$RELEASE_OUT" >&2; exit 1 ;;
+              esac
+            }
         volumeMounts:
           - { name: workspace, mountPath: /workspace }
 

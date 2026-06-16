@@ -72,12 +72,20 @@ spec:
         backoff:
           duration: 10s
           factor: "2"
+      activeDeadlineSeconds: {{ .Values.activeDeadlineSeconds.clone }}
       container:
         image: {{ .Values.images.git | quote }}
         workingDir: /workspace
         command: [sh, -c]
         resources:
           {{- toYaml .Values.resources.clone | nindent 10 }}
+        securityContext:
+          runAsNonRoot: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+          seccompProfile:
+            type: RuntimeDefault
         env:
           - name: GITHUB_TOKEN
             valueFrom:
@@ -91,6 +99,7 @@ spec:
         args:
           - |
             set -eu
+            rm -rf src
             { set +x; git clone --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO}" src; } 2>/dev/null
             cd src
             git fetch --depth=1 origin "${SHA}"
@@ -105,28 +114,44 @@ spec:
         backoff:
           duration: 10s
           factor: "2"
+      activeDeadlineSeconds: {{ .Values.activeDeadlineSeconds.lint }}
       container:
         image: {{ .Values.images.golangciLint | quote }}
         workingDir: /workspace/src
         command: [sh, -c]
         resources:
           {{- toYaml .Values.resources.lint | nindent 10 }}
+        securityContext:
+          runAsNonRoot: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+          seccompProfile:
+            type: RuntimeDefault
         args:
           - golangci-lint run ./...
         volumeMounts:
           - { name: workspace, mountPath: /workspace }
 
     - name: test
+      activeDeadlineSeconds: {{ .Values.activeDeadlineSeconds.test }}
       container:
         image: {{ .Values.images.go | quote }}
         workingDir: /workspace/src
         command: [sh, -c]
         resources:
           {{- toYaml .Values.resources.test | nindent 10 }}
+        securityContext:
+          runAsNonRoot: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+          seccompProfile:
+            type: RuntimeDefault
         args:
           - |
             set -eux
-            go test -race -count=1 ./...
+            go test -race -count=1 -timeout=5m ./...
         volumeMounts:
           - { name: workspace, mountPath: /workspace }
 

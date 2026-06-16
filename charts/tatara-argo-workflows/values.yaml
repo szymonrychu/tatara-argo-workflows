@@ -34,6 +34,17 @@ images:
   alpine: alpine:3.20
 
 # resources for build/test/release containers. Override from helmfile overlay.
+# activeDeadlineSeconds per step kind. Override from helmfile overlay.
+activeDeadlineSeconds:
+  clone: 600
+  lint: 900
+  test: 1800
+  build: 1800
+  release: 1800
+  helm: 600
+  helmfile: 1200
+  status: 120
+
 resources:
   clone:
     requests:
