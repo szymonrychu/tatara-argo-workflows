@@ -169,10 +169,17 @@ spec:
             JSON
             export GORELEASER_CURRENT_TAG="${REF#refs/tags/}"
             RELEASE_OUT=$(goreleaser release --clean 2>&1) || {
-              # Match goreleaser's exact release-already-exists messages only.
-              # Avoid catching generic "already_exists" which may mask unrelated errors.
+              # Idempotent re-run: a re-published tag surfaces either goreleaser's own
+              # "release already exists" message OR the GitHub API 422 whose body reads
+              # "Resource:Release Field:tag_name Code:already_exists". Match the
+              # release-level tag_name 422 explicitly (both tokens required) rather than
+              # any bare "already_exists", so an unrelated ReleaseAsset/name 422 or other
+              # error is NOT masked as a successful skip.
               case "$RELEASE_OUT" in
-                *"release already exists"*|*"Release already exists"*) echo "release ${GORELEASER_CURRENT_TAG} already published, skipping" ;;
+                *"release already exists"*|*"Release already exists"*)
+                  echo "release ${GORELEASER_CURRENT_TAG} already published, skipping" ;;
+                *"tag_name"*"already_exists"*|*"already_exists"*"tag_name"*)
+                  echo "release ${GORELEASER_CURRENT_TAG} already published (422 tag_name already_exists), skipping" ;;
                 *) echo "$RELEASE_OUT" >&2; exit 1 ;;
               esac
             }
