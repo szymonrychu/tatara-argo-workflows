@@ -7,6 +7,13 @@ metadata:
 spec:
   entrypoint: main
   onExit: report-exit
+  serviceAccountName: {{ .Values.serviceAccountName | quote }}
+  ttlStrategy:
+    secondsAfterCompletion: {{ .Values.ttlStrategy.secondsAfterCompletion }}
+    secondsAfterSuccess: {{ .Values.ttlStrategy.secondsAfterSuccess }}
+    secondsAfterFailure: {{ .Values.ttlStrategy.secondsAfterFailure }}
+  podGC:
+    strategy: {{ .Values.podGC.strategy }}
   arguments:
     parameters:
       - { name: repo,     value: "" }
@@ -98,7 +105,10 @@ spec:
           - |
             set -eu
             rm -rf src
-            { set +x; git clone "https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO}" src; } 2>/dev/null
+            # --filter=blob:none fetches commits+trees without blobs on initial clone;
+            # blobs are fetched on-demand. goreleaser needs full tag history for
+            # changelog/version; --tags fetches all tag refs without full blob history.
+            { set +x; git clone --filter=blob:none "https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO}" src; } 2>/dev/null
             cd src
             git fetch --tags
             git checkout "${SHA}"
@@ -122,6 +132,12 @@ spec:
         command: [sh, -c]
         resources:
           {{- toYaml .Values.resources.release | nindent 10 }}
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+          seccompProfile:
+            type: RuntimeDefault
         env:
           - name: GOTOOLCHAIN
             value: auto
@@ -153,8 +169,10 @@ spec:
             JSON
             export GORELEASER_CURRENT_TAG="${REF#refs/tags/}"
             RELEASE_OUT=$(goreleaser release --clean 2>&1) || {
+              # Match goreleaser's exact release-already-exists messages only.
+              # Avoid catching generic "already_exists" which may mask unrelated errors.
               case "$RELEASE_OUT" in
-                *"already_exists"*|*"release already exists"*|*"Release already exists"*) echo "release ${GORELEASER_CURRENT_TAG} already published, skipping" ;;
+                *"release already exists"*|*"Release already exists"*) echo "release ${GORELEASER_CURRENT_TAG} already published, skipping" ;;
                 *) echo "$RELEASE_OUT" >&2; exit 1 ;;
               esac
             }

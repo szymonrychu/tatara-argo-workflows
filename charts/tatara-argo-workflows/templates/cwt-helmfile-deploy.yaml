@@ -7,6 +7,13 @@ metadata:
 spec:
   entrypoint: main
   onExit: report-exit
+  serviceAccountName: {{ .Values.serviceAccountName | quote }}
+  ttlStrategy:
+    secondsAfterCompletion: {{ .Values.ttlStrategy.secondsAfterCompletion }}
+    secondsAfterSuccess: {{ .Values.ttlStrategy.secondsAfterSuccess }}
+    secondsAfterFailure: {{ .Values.ttlStrategy.secondsAfterFailure }}
+  podGC:
+    strategy: {{ .Values.podGC.strategy }}
   synchronization:
     mutex:
       name: tatara-helmfile-deploy
@@ -16,6 +23,7 @@ spec:
       - { name: ref,         value: "" }
       - { name: sha,         value: "" }
       - { name: helmfileDir, value: "." }
+      - { name: releaseName, value: "" }
       - { name: provider,    value: "" }
       - { name: action,      value: "" }
   volumeClaimTemplates:
@@ -34,9 +42,10 @@ spec:
           - name: repo
           - name: ref
           - name: sha
-          - { name: helmfileDir, default: "." }
-          - { name: provider,    default: "" }
-          - { name: action,      default: "" }
+          - { name: helmfileDir,  default: "." }
+          - { name: releaseName,  default: "" }
+          - { name: provider,     default: "" }
+          - { name: action,       default: "" }
       steps:
         - - name: report-pending
             templateRef:
@@ -65,6 +74,7 @@ spec:
               parameters:
                 - { name: ref,         value: "{{`{{inputs.parameters.ref}}`}}" }
                 - { name: helmfileDir, value: "{{`{{inputs.parameters.helmfileDir}}`}}" }
+                - { name: releaseName, value: "{{`{{inputs.parameters.releaseName}}`}}" }
 
     - name: clone
       inputs:
@@ -116,6 +126,7 @@ spec:
         parameters:
           - name: ref
           - name: helmfileDir
+          - { name: releaseName, default: "" }
       retryStrategy:
         limit: "2"
         retryPolicy: OnError
@@ -155,6 +166,8 @@ spec:
             value: "{{`{{inputs.parameters.ref}}`}}"
           - name: HELMFILE_DIR
             value: "{{`{{inputs.parameters.helmfileDir}}`}}"
+          - name: RELEASE_NAME
+            value: "{{`{{inputs.parameters.releaseName}}`}}"
         args:
           - |
             set -eu
@@ -165,7 +178,10 @@ spec:
             TAG_V="${REF#refs/tags/}"
             TAG_PLAIN="${TAG_V#v}"
             cd /workspace/src/"${HELMFILE_DIR}"
-            helmfile -e default apply --args "--set image.tag=${TAG_PLAIN}"
+            # Scope to the named release to avoid contaminating other releases in the same helmfile.
+            SELECTOR=""
+            [ -n "${RELEASE_NAME}" ] && SELECTOR="-l name=${RELEASE_NAME}"
+            helmfile -e default ${SELECTOR} apply --set "image.tag=${TAG_PLAIN}"
         volumeMounts:
           - { name: workspace, mountPath: /workspace }
 

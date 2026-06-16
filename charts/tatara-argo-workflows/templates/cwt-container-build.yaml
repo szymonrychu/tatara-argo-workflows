@@ -7,6 +7,13 @@ metadata:
 spec:
   entrypoint: main
   onExit: report-exit
+  serviceAccountName: {{ .Values.serviceAccountName | quote }}
+  ttlStrategy:
+    secondsAfterCompletion: {{ .Values.ttlStrategy.secondsAfterCompletion }}
+    secondsAfterSuccess: {{ .Values.ttlStrategy.secondsAfterSuccess }}
+    secondsAfterFailure: {{ .Values.ttlStrategy.secondsAfterFailure }}
+  podGC:
+    strategy: {{ .Values.podGC.strategy }}
   arguments:
     parameters:
       - { name: repo,      value: "" }
@@ -161,7 +168,7 @@ spec:
               --destination="${IMG}:${TAG_V}" \
               --destination="${IMG}:${TAG_PLAIN}" \
               --cache=true \
-              --cache-repo="{{ .Values.harbor.registry }}/cache" \
+              --cache-repo="{{ .Values.harbor.registry }}/cache/${IMAGE_NAME}" \
               --snapshot-mode=redo
         volumeMounts:
           - { name: workspace, mountPath: /workspace }
