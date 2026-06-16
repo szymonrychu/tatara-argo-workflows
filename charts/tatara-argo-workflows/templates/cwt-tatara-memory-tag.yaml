@@ -7,6 +7,9 @@ metadata:
 spec:
   entrypoint: main
   onExit: report-exit
+  synchronization:
+    mutex:
+      name: tatara-helmfile-deploy
   arguments:
     parameters:
       - { name: repo,     value: "" }
@@ -67,12 +70,19 @@ spec:
         backoff:
           duration: 10s
           factor: "2"
+      activeDeadlineSeconds: {{ .Values.activeDeadlineSeconds.clone }}
       container:
         image: {{ .Values.images.git | quote }}
         workingDir: /workspace
         command: [sh, -c]
         resources:
           {{- toYaml .Values.resources.clone | nindent 10 }}
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+          seccompProfile:
+            type: RuntimeDefault
         env:
           - name: GITHUB_TOKEN
             valueFrom:
@@ -86,6 +96,7 @@ spec:
         args:
           - |
             set -eu
+            rm -rf src
             { set +x; git clone --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO}" src; } 2>/dev/null
             cd src
             git fetch --depth=1 origin "${SHA}"
@@ -100,6 +111,7 @@ spec:
         backoff:
           duration: 30s
           factor: "2"
+      activeDeadlineSeconds: {{ .Values.activeDeadlineSeconds.build }}
       container:
         image: {{ .Values.images.kaniko | quote }}
         workingDir: /workspace/src
@@ -149,12 +161,19 @@ spec:
         backoff:
           duration: 30s
           factor: "2"
+      activeDeadlineSeconds: {{ .Values.activeDeadlineSeconds.helm }}
       container:
         image: {{ .Values.images.helm | quote }}
         workingDir: /workspace/src
         command: [sh, -c]
         resources:
           {{- toYaml .Values.resources.helm | nindent 10 }}
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+          seccompProfile:
+            type: RuntimeDefault
         env:
           - name: HARBOR_USERNAME
             valueFrom:
@@ -180,10 +199,15 @@ spec:
             cp -r "${CHART_DIR}/." /workspace/chart-work/
             sed -i "s/^version:.*/version: ${VER}/"            /workspace/chart-work/Chart.yaml
             sed -i "s/^appVersion:.*/appVersion: \"${VER}\"/"  /workspace/chart-work/Chart.yaml
+            { set +x; printf '%s' "${HARBOR_PASSWORD}" | helm registry login -u "${HARBOR_USERNAME}" --password-stdin {{ .Values.harbor.registry }}; } 2>/dev/null
             helm dependency update /workspace/chart-work
             helm package /workspace/chart-work -d /workspace
-            { set +x; printf '%s' "${HARBOR_PASSWORD}" | helm registry login -u "${HARBOR_USERNAME}" --password-stdin {{ .Values.harbor.registry }}; } 2>/dev/null
-            helm push "/workspace/tatara-memory-${VER}.tgz" "oci://{{ .Values.harbor.registry }}/charts"
+            PUSH_OUT=$(helm push "/workspace/tatara-memory-${VER}.tgz" "oci://{{ .Values.harbor.registry }}/charts" 2>&1) || {
+              case "$PUSH_OUT" in
+                *"already exists"*|*"409"*) echo "chart tatara-memory-${VER} already published, skipping" ;;
+                *) echo "$PUSH_OUT" >&2; exit 1 ;;
+              esac
+            }
         volumeMounts:
           - { name: workspace, mountPath: /workspace }
 
@@ -194,12 +218,19 @@ spec:
         backoff:
           duration: 30s
           factor: "2"
+      activeDeadlineSeconds: {{ .Values.activeDeadlineSeconds.helmfile }}
       container:
         image: {{ .Values.images.helmfile | quote }}
         workingDir: /workspace/src
         command: [sh, -c]
         resources:
           {{- toYaml .Values.resources.helmfile | nindent 10 }}
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+          seccompProfile:
+            type: RuntimeDefault
         env:
           - name: HARBOR_USERNAME
             valueFrom:

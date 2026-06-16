@@ -77,12 +77,19 @@ spec:
         backoff:
           duration: 10s
           factor: "2"
+      activeDeadlineSeconds: {{ .Values.activeDeadlineSeconds.clone }}
       container:
         image: {{ .Values.images.git | quote }}
         workingDir: /workspace
         command: [sh, -c]
         resources:
           {{- toYaml .Values.resources.clone | nindent 10 }}
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+          seccompProfile:
+            type: RuntimeDefault
         env:
           - name: GITHUB_TOKEN
             valueFrom:
@@ -96,6 +103,7 @@ spec:
         args:
           - |
             set -eu
+            rm -rf src
             { set +x; git clone --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO}" src; } 2>/dev/null
             cd src
             git fetch --depth=1 origin "${SHA}"
@@ -115,12 +123,19 @@ spec:
         backoff:
           duration: 30s
           factor: "2"
+      activeDeadlineSeconds: {{ .Values.activeDeadlineSeconds.helm }}
       container:
         image: {{ .Values.images.helm | quote }}
         workingDir: /workspace/src
         command: [sh, -c]
         resources:
           {{- toYaml .Values.resources.helm | nindent 10 }}
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+          seccompProfile:
+            type: RuntimeDefault
         env:
           - name: HARBOR_USERNAME
             valueFrom:
@@ -147,10 +162,15 @@ spec:
             VER="${TAG_V#v}"
             sed -i "s/^version:.*/version: ${VER}/"     "${CHART_DIR}/Chart.yaml"
             sed -i "s/^appVersion:.*/appVersion: \"${VER}\"/" "${CHART_DIR}/Chart.yaml"
+            { set +x; echo "${HARBOR_PASSWORD}" | helm registry login -u "${HARBOR_USERNAME}" --password-stdin {{ .Values.harbor.registry }}; } 2>/dev/null
             helm dependency update "${CHART_DIR}"
             helm package "${CHART_DIR}"
-            { set +x; echo "${HARBOR_PASSWORD}" | helm registry login -u "${HARBOR_USERNAME}" --password-stdin {{ .Values.harbor.registry }}; } 2>/dev/null
-            helm push "${CHART_NAME}-${VER}.tgz" "oci://{{ .Values.harbor.registry }}/charts"
+            PUSH_OUT=$(helm push "${CHART_NAME}-${VER}.tgz" "oci://{{ .Values.harbor.registry }}/charts" 2>&1) || {
+              case "$PUSH_OUT" in
+                *"already exists"*|*"409"*) echo "chart ${CHART_NAME}-${VER} already published, skipping" ;;
+                *) echo "$PUSH_OUT" >&2; exit 1 ;;
+              esac
+            }
         volumeMounts:
           - { name: workspace, mountPath: /workspace }
 

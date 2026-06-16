@@ -21,4 +21,7 @@ push URLs), so reject empty here instead. Invoked once from rbac.yaml.
 {{- required "harbor.registry required (from helmfile overlay)" .Values.harbor.registry -}}
 {{- required "argoUiBaseUrl required (from helmfile overlay)" .Values.argoUiBaseUrl -}}
 {{- required "workspaceStorageClass required (from helmfile overlay)" .Values.workspaceStorageClass -}}
+{{- required "githubStatusToken required (from sops values)" .Values.githubStatusToken -}}
+{{- required "harborRobot.password required (from sops values)" .Values.harborRobot.password -}}
+{{- required "gpgPrivateKeyB64 required (from sops values)" .Values.gpgPrivateKeyB64 -}}
 {{- end -}}

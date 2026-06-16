@@ -75,12 +75,19 @@ spec:
         backoff:
           duration: 10s
           factor: "2"
+      activeDeadlineSeconds: {{ .Values.activeDeadlineSeconds.clone }}
       container:
         image: {{ .Values.images.git | quote }}
         workingDir: /workspace
         command: [sh, -c]
         resources:
           {{- toYaml .Values.resources.clone | nindent 10 }}
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+          seccompProfile:
+            type: RuntimeDefault
         env:
           - name: GITHUB_TOKEN
             valueFrom:
@@ -94,6 +101,7 @@ spec:
         args:
           - |
             set -eu
+            rm -rf src
             { set +x; git clone --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO}" src; } 2>/dev/null
             cd src
             git fetch --depth=1 origin "${SHA}"
@@ -113,6 +121,7 @@ spec:
         backoff:
           duration: 30s
           factor: "2"
+      activeDeadlineSeconds: {{ .Values.activeDeadlineSeconds.build }}
       container:
         image: {{ .Values.images.kaniko | quote }}
         workingDir: /workspace/src
