@@ -7,6 +7,13 @@ metadata:
 spec:
   entrypoint: main
   onExit: report-exit
+  serviceAccountName: {{ .Values.serviceAccountName | quote }}
+  ttlStrategy:
+    secondsAfterCompletion: {{ .Values.ttlStrategy.secondsAfterCompletion }}
+    secondsAfterSuccess: {{ .Values.ttlStrategy.secondsAfterSuccess }}
+    secondsAfterFailure: {{ .Values.ttlStrategy.secondsAfterFailure }}
+  podGC:
+    strategy: {{ .Values.podGC.strategy }}
   arguments:
     parameters:
       - { name: repo,      value: "" }
@@ -131,6 +138,8 @@ spec:
         volumeMounts:
           - { name: workspace, mountPath: /workspace }
 
+    # test intentionally has no retryStrategy: OnFailure would mask genuine flaky tests.
+    # Infra-eviction resilience is accepted as a cost; resubmit manually for control-plane flaps.
     - name: test
       activeDeadlineSeconds: {{ .Values.activeDeadlineSeconds.test }}
       container:

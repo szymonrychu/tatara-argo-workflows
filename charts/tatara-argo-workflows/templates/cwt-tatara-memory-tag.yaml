@@ -7,9 +7,13 @@ metadata:
 spec:
   entrypoint: main
   onExit: report-exit
-  synchronization:
-    mutex:
-      name: tatara-helmfile-deploy
+  serviceAccountName: {{ .Values.serviceAccountName | quote }}
+  ttlStrategy:
+    secondsAfterCompletion: {{ .Values.ttlStrategy.secondsAfterCompletion }}
+    secondsAfterSuccess: {{ .Values.ttlStrategy.secondsAfterSuccess }}
+    secondsAfterFailure: {{ .Values.ttlStrategy.secondsAfterFailure }}
+  podGC:
+    strategy: {{ .Values.podGC.strategy }}
   arguments:
     parameters:
       - { name: repo,     value: "" }
@@ -149,7 +153,7 @@ spec:
               --destination="${IMG}:${TAG_V}" \
               --destination="${IMG}:${TAG_PLAIN}" \
               --cache=true \
-              --cache-repo="{{ .Values.harbor.registry }}/cache" \
+              --cache-repo="{{ .Values.harbor.registry }}/cache/tatara-memory" \
               --snapshot-mode=redo
         volumeMounts:
           - { name: workspace, mountPath: /workspace }
@@ -212,6 +216,10 @@ spec:
           - { name: workspace, mountPath: /workspace }
 
     - name: helmfile-deploy
+      # Mutex scoped to deploy template only; clone/build/publish run concurrently.
+      synchronization:
+        mutex:
+          name: tatara-helmfile-deploy
       retryStrategy:
         limit: "2"
         retryPolicy: OnError
@@ -258,7 +266,8 @@ spec:
             { set +x; printf '%s' "${HARBOR_PASSWORD}" | helm registry login -u "${HARBOR_USERNAME}" --password-stdin {{ .Values.harbor.registry }}; } 2>/dev/null
             TAG_V="${REF#refs/tags/}"
             TAG_PLAIN="${TAG_V#v}"
-            helmfile -e default apply --args "--set image.tag=${TAG_PLAIN}"
+            # Scope to tatara-memory release only to avoid overriding unrelated releases.
+            helmfile -e default -l name=tatara-memory apply --set "image.tag=${TAG_PLAIN}"
         volumeMounts:
           - { name: workspace, mountPath: /workspace }
 

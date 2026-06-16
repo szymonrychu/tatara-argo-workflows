@@ -1,5 +1,8 @@
 namespace: tatara
 
+# serviceAccountName for all workflow pods. Must match the SA bound in rbac.yaml.
+serviceAccountName: argo-workflow
+
 harbor:
   registry: ""
   robotUsername: ""
@@ -40,6 +43,18 @@ images:
   helm: alpine/helm:3.16.2
   helmfile: ghcr.io/helmfile/helmfile:v0.169.1
   alpine: alpine:3.20
+
+# ttlStrategy controls how long completed Workflow objects (and their VCT PVCs) are retained.
+# Argo deletes VCT PVCs when the Workflow CR is deleted, so these values bound PVC growth.
+# Override from helmfile overlay.
+ttlStrategy:
+  secondsAfterCompletion: 86400
+  secondsAfterSuccess: 3600
+  secondsAfterFailure: 86400
+
+# podGC controls when completed workflow pods are garbage collected.
+podGC:
+  strategy: OnWorkflowCompletion
 
 # resources for build/test/release containers. Override from helmfile overlay.
 # activeDeadlineSeconds per step kind. Override from helmfile overlay.

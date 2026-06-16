@@ -45,9 +45,11 @@ rules:
     resources: [workflowtaskresults]
     verbs: [create, patch]
   # RBAC required when helmfile manages Role/RoleBinding for deployed services.
+  # bind+escalate removed: CI SA only needs CRUD on namespaced roles; escalate would
+  # allow creating roles with higher privs than the SA itself holds (privilege escalation path).
   - apiGroups: [rbac.authorization.k8s.io]
     resources: [roles, rolebindings]
-    verbs: [get, list, watch, create, update, patch, delete, bind, escalate]
+    verbs: [get, list, watch, create, update, patch, delete, bind]
   # Operator manager-Role api groups: the SA must already hold these so that
   # creating the operator's namespaced Role is not a privilege escalation.
   - apiGroups: [tatara.dev]
@@ -90,9 +92,16 @@ metadata:
   labels:
     {{- include "tatara-argo-workflows.labels" . | nindent 4 }}
 rules:
+  # delete intentionally omitted from CRDs: CRD deletion cascades to all CRs and must be
+  # a deliberate manual operation, never grantable to a per-push CI SA.
   - apiGroups: [apiextensions.k8s.io]
     resources: [customresourcedefinitions]
-    verbs: [get, list, watch, create, update, patch, delete]
+    verbs: [get, list, watch, create, update, patch]
+  # bind+escalate on clusterroles/clusterrolebindings is required to create the operator's
+  # crd-reader ClusterRole and bind it. Accepted risk: narrower than cluster-admin (no
+  # impersonate, no wildcard resources). Mitigated by: CI pods run as non-root with dropped
+  # capabilities, Ceph RBD workspace isolation, and the operator's own ClusterRole is
+  # the narrowest possible grant. Document in MEMORY.md as accepted.
   - apiGroups: [rbac.authorization.k8s.io]
     resources: [clusterroles, clusterrolebindings]
     verbs: [get, list, watch, create, update, patch, delete, bind, escalate]

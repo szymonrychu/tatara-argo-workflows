@@ -6,6 +6,7 @@ metadata:
     {{- include "tatara-argo-workflows.labels" . | nindent 4 }}
 spec:
   entrypoint: report
+  serviceAccountName: {{ .Values.serviceAccountName | quote }}
   arguments:
     parameters:
       - { name: repo,        value: "" }
@@ -27,6 +28,12 @@ spec:
       container:
         image: {{ .Values.images.alpine | quote }}
         command: [sh, -c]
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+          seccompProfile:
+            type: RuntimeDefault
         env:
           - name: GITHUB_TOKEN
             valueFrom:
@@ -57,6 +64,9 @@ spec:
             # Validate repo and sha to prevent injection via crafted params.
             echo "$REPO" | grep -qE '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' || { echo "invalid repo: $REPO" >&2; exit 1; }
             echo "$SHA"  | grep -qE '^[0-9a-f]{7,40}$' || { echo "invalid sha: $SHA" >&2; exit 1; }
+            # Warn on malformed argoUiBaseUrl to surface misconfiguration early.
+            [ -z "$TARGET_URL" ] && jq -n '{"level":"WARN","msg":"target_url_empty","detail":"argoUiBaseUrl not set; github status will have no UI link"}' >&2
+            echo "$TARGET_URL" | grep -qE '^https?://' || [ -z "$TARGET_URL" ] || { jq -n --arg u "$TARGET_URL" '{"level":"WARN","msg":"target_url_not_https","target_url":$u}' >&2; }
             case "$STATE_INPUT" in
               Succeeded) STATE=success ;;
               Failed)    STATE=failure ;;
