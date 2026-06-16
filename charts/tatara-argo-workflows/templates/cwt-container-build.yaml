@@ -83,7 +83,6 @@ spec:
         resources:
           {{- toYaml .Values.resources.clone | nindent 10 }}
         securityContext:
-          runAsNonRoot: true
           allowPrivilegeEscalation: false
           capabilities:
             drop: [ALL]

@@ -16,6 +16,8 @@ Format: `YYYY-MM-DD - decision/finding`
 
 2026-06-15 - rbac.yaml: cluster-admin was briefly used (commit 4019a23, "helm needs CRD perms in tatara ns"), then replaced by scoped Role + optional ClusterRole gated on clusterScopedDeploy. The scoped Role covers: core workloads, apps, batch, networking, policy, coordination, monitoring.coreos.com/servicemonitors, argoproj.io/workflowtaskresults, rbac (bind+escalate), tatara.dev CRDs, postgresql.cnpg.io CRDs. The ClusterRole (when clusterScopedDeploy=true) covers: apiextensions.k8s.io/customresourcedefinitions, rbac/clusterroles+clusterrolebindings. If a future helmfile apply hits an RBAC denial, extend the specific apiGroup/resource list - do not revert to cluster-admin.
 
+2026-06-16 - CWT step securityContext hardening keeps allowPrivilegeEscalation:false + capabilities.drop:[ALL] + seccompProfile:RuntimeDefault, but DROPS runAsNonRoot. Every CI image (alpine/git, golangci-lint, golang, alpine/helm, helmfile) has an empty USER (=root) and several steps run `apk add` (needs root + system-dir writes); runAsNonRoot with no runAsUser would make every pod fail to start (CreateContainerConfigError: image will run as root), and the Ceph RWX workspace PVC is root-owned (see platform arc-runners EACCES memory) so a forced non-root UID also needs fsGroup. Dropping caps while running as root is safe (apk/git/go/helm need no dropped cap). If forcing non-root later: add runAsUser + pod-level fsGroup on the PVC AND move the two `apk add` steps (helm-publish, helmfile-deploy) to images that pre-bake sed/gnupg.
+
 ## Dead-ends / things tried that did not work
 
 2026-05-27 - gitleaks generic-api-key rule false-positive on `key: GPG_PRIVATE_RSA_B64` in secretKeyRef; added .gitleaks.toml allowlist for that path+regex.
